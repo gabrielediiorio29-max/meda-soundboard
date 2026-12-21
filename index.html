@@ -101,6 +101,7 @@ pre{font:11px/1.35 ui-monospace,monospace;white-space:pre-wrap;max-height:240px;
 .meter i{display:block;height:100%;width:0;background:#5be08a;transition:width .06s}
 .meter i.hot{background:#ff4d2e}
 .mic label.note{display:block;margin:6px 0}
+.mic select{width:100%;font:16px system-ui;padding:12px;border-radius:12px;border:0;background:#253039;color:#fff;margin:6px 0}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -159,6 +160,10 @@ pre{font:11px/1.35 ui-monospace,monospace;white-space:pre-wrap;max-height:240px;
  <div class="meter"><i id="micLvl"></i></div>
  <label class="vol">Volume microfono <output id="micV">90%</output>
   <input id="micVol" type="range" min="0" max="100" value="90"></label>
+ <label class="vol">Sensibilità microfono <output id="micG">+12 dB</output>
+  <input id="micGain" type="range" min="0" max="30" value="12"></label>
+ <select id="micDev" aria-label="Quale microfono"><option value="">Microfono predefinito</option></select>
+ <label class="note"><input type="checkbox" id="micAGC"> Volume automatico (alza da solo i microfoni deboli, come le cuffie)</label>
  <label class="note"><input type="checkbox" id="micAF"> Anti-fischio (utile se il microfono è vicino alla cassa; voce un po’ più metallica)</label>
  <label class="note"><input type="checkbox" id="micDuck" checked> Abbassa gli effetti mentre parli</label>
  <p class="note" id="micNote">Tasti: tieni premuto V per parlare · B tiene il microfono aperto · K ferma gli effetti. Dalla regia funzionano gli stessi tasti, e S apre questa finestra.</p>
@@ -1231,7 +1236,7 @@ function renderList(){
 })();
 /* ---------- microfono ---------- */
 const isMobile=/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
-const MIC={stream:null,nodes:null,talk:false,want:false,lock:false,src:'',af:pref('micAF','0')==='1',vol:+pref('micVol','90'),duck:pref('micDuck','1')==='1',raf:0,busy:null};
+const MIC={stream:null,nodes:null,talk:false,want:false,lock:false,src:'',af:pref('micAF','0')==='1',vol:+pref('micVol','90'),duck:pref('micDuck','1')==='1',gain:+pref('micGain','12'),agc:pref('micAGC','0')==='1',dev:pref('micDev',''),raf:0,busy:null};
 function micState(){try{return MIC.stream?(MIC.talk||MIC.lock?'in onda':'acceso, muto'):'spento'}catch(e){return '—'}}
 function micMsg(t){$('#micNote').textContent=t}
 function duckApply(){
@@ -1264,13 +1269,14 @@ function micWire(){
  const lo=ctx.createBiquadFilter();lo.type='lowshelf';lo.frequency.value=250;lo.gain.value=-3;
  const pr=ctx.createBiquadFilter();pr.type='peaking';pr.frequency.value=3200;pr.Q.value=1;pr.gain.value=4;
  const lp=ctx.createBiquadFilter();lp.type='lowpass';lp.frequency.value=9000;
- const cp=ctx.createDynamicsCompressor();cp.threshold.value=-26;cp.knee.value=8;cp.ratio.value=4;cp.attack.value=0.004;cp.release.value=0.2;
+ const pre=ctx.createGain();pre.gain.value=Math.pow(10,MIC.gain/20);
+ const cp=ctx.createDynamicsCompressor();cp.threshold.value=-24;cp.knee.value=10;cp.ratio.value=3;cp.attack.value=0.005;cp.release.value=0.25;
  const mk=ctx.createGain();mk.gain.value=2.2;
  const lim=ctx.createDynamicsCompressor();lim.threshold.value=-3;lim.knee.value=0;lim.ratio.value=20;lim.attack.value=0.001;lim.release.value=0.08;
  const gate=ctx.createGain();gate.gain.value=0;
  const an=ctx.createAnalyser();an.fftSize=1024;
- src.connect(hp);hp.connect(lo);lo.connect(pr);pr.connect(lp);lp.connect(cp);cp.connect(mk);mk.connect(an);mk.connect(lim);lim.connect(gate);gate.connect(ctx.destination);
- MIC.nodes={src,gate,an};micApply();micMeter();
+ src.connect(pre);pre.connect(hp);hp.connect(lo);lo.connect(pr);pr.connect(lp);lp.connect(cp);cp.connect(mk);mk.connect(an);mk.connect(lim);lim.connect(gate);gate.connect(ctx.destination);
+ MIC.nodes={src,gate,an,pre};micApply();micMeter();
 }
 function micMeter(){
  cancelAnimationFrame(MIC.raf);
@@ -1290,11 +1296,15 @@ function micStart(){
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){micMsg('Microfono non disponibile in questo browser.');return false}
   try{
    if(!ctx)await build();
-   const s=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:MIC.af,noiseSuppression:MIC.af,autoGainControl:false,channelCount:1}});
+   const c={echoCancellation:MIC.af,noiseSuppression:MIC.af,autoGainControl:MIC.agc,channelCount:1};
+   if(MIC.dev)c.deviceId={ideal:MIC.dev};
+   const s=await navigator.mediaDevices.getUserMedia({audio:c});
    MIC.stream=s;
    s.getAudioTracks().forEach(t=>t.addEventListener('ended',()=>{log('microfono scollegato','e');micStop();micMsg('Microfono scollegato. Riaccendilo.')}));
    const ok=await running();micWire();
    const tr=s.getAudioTracks()[0];log('microfono acceso: '+((tr&&tr.label)||'?'));
+   try{const st=tr.getSettings();log('mic: '+(st.sampleRate||'?')+' Hz, volume automatico '+st.autoGainControl+', anti-eco '+st.echoCancellation+', anti-rumore '+st.noiseSuppression+', ctx '+ctx.sampleRate+' Hz')}catch(_){}
+   micDevices();
    micMsg(ok?'Microfono acceso'+(tr&&tr.label?' ('+tr.label+')':'')+'. Tieni premuto per parlare, oppure tasto V.':'Microfono acceso ma audio sospeso: tocca ATTIVA AUDIO in questa finestra.');
    return true;
   }catch(e){
@@ -1332,7 +1342,23 @@ $('#micLock').addEventListener('click',micLock);
 $('#micVol').value=MIC.vol;$('#micV').textContent=MIC.vol+'%';
 $('#micVol').addEventListener('input',e=>{MIC.vol=+e.target.value;setPref('micVol',MIC.vol);$('#micV').textContent=MIC.vol+'%';micApply()});
 $('#micAF').checked=MIC.af;
-$('#micAF').addEventListener('change',e=>{MIC.af=e.target.checked;setPref('micAF',MIC.af?'1':'0');if(MIC.stream){const l=MIC.lock;micStop();micStart().then(ok=>{if(ok&&l){MIC.lock=true;micApply()}})}});
+function micRestart(){if(!MIC.stream)return;const l=MIC.lock;micStop();micStart().then(ok=>{if(ok&&l){MIC.lock=true;micApply()}})}
+async function micDevices(){
+ try{
+  const sel=$('#micDev'),ds=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput'&&d.deviceId!=='default'&&d.deviceId!=='communications');
+  sel.innerHTML='<option value="">Microfono predefinito</option>';
+  ds.forEach(d=>{const o=document.createElement('option');o.value=d.deviceId;o.textContent=d.label||'Microfono';sel.append(o)});
+  sel.value=[...sel.options].some(o=>o.value===MIC.dev)?MIC.dev:'';
+ }catch(e){}
+}
+$('#micAF').addEventListener('change',e=>{MIC.af=e.target.checked;setPref('micAF',MIC.af?'1':'0');micRestart()});
+$('#micGain').value=MIC.gain;$('#micG').textContent='+'+MIC.gain+' dB';
+$('#micGain').addEventListener('input',e=>{MIC.gain=+e.target.value;setPref('micGain',MIC.gain);$('#micG').textContent='+'+MIC.gain+' dB';if(MIC.nodes)MIC.nodes.pre.gain.setTargetAtTime(Math.pow(10,MIC.gain/20),ctx.currentTime,0.02)});
+$('#micAGC').checked=MIC.agc;
+$('#micAGC').addEventListener('change',e=>{MIC.agc=e.target.checked;setPref('micAGC',MIC.agc?'1':'0');micRestart()});
+$('#micDev').addEventListener('change',e=>{MIC.dev=e.target.value;setPref('micDev',MIC.dev);micRestart()});
+if(navigator.mediaDevices&&navigator.mediaDevices.addEventListener)navigator.mediaDevices.addEventListener('devicechange',micDevices);
+if(navigator.mediaDevices&&navigator.mediaDevices.enumerateDevices)micDevices();
 $('#micDuck').checked=MIC.duck;
 $('#micDuck').addEventListener('change',e=>{MIC.duck=e.target.checked;setPref('micDuck',MIC.duck?'1':'0');duckApply()});
 /* tastiera: V parla, B tiene aperto, K stop; gli altri tasti della regia passano alla regia */
